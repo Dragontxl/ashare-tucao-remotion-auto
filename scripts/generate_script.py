@@ -266,7 +266,7 @@ SYSTEM_PROMPT = """你是一名犀利毒舌、幽默风趣的A股财经吐槽博
 你必须输出严格的 JSON（不要任何多余文字），结构如下：
 {
   "article_title": "视频/文章标题，犀利有梗，10-16字",
-  "hook_title": "开场主题大标题，如《如何优雅地亏钱》，4-10字",
+  "hook_title": "开场主题大标题，4-10字，犀利有梗、紧扣当日盘面，风格每期换新",
   "date_label": "日期标签，如 11月20日",
   "market_mood": "市场情绪四字总结，如 极度冰点",
   "ticker": "底部滚动行情快讯文案，把原文中的关键指数/个股涨跌串成一行，用空格分隔，如：上证 3533.79 -1.22%  沪金 -6%  工商银行 +3%",
@@ -311,19 +311,87 @@ SYSTEM_PROMPT = """你是一名犀利毒舌、幽默风趣的A股财经吐槽博
    - 跌停家数 < 涨停家数时，禁止说"跌停比涨停多"；
    - 涨停家数 < 跌停家数时，禁止说"涨停比跌停多"；
    - 上涨家数 < 下跌家数时，禁止说"上涨家数比下跌家数多"；
-   - 拿不准就不要做比较，只报数字。"""
+   - 拿不准就不要做比较，只报数字。
+12. hook_title（开场大标题，4-10字）必须每期换角度、坚决拒绝套话：
+   - 严禁使用"如何优雅地…""是一种怎样的体验""的正确打开方式""到底有多…""谁在裸泳""是怎样炼成的""高情商…低情商…"等被用滥的网络句式；
+   - 必须紧扣当日最突出的盘面特征（如极致缩量、天地板、权重护盘、某板块崩盘、炸板潮），用数字反差、比喻、拟人、谐音或犀利金句制造记忆点；
+   - 不要连续照搬同一种标题结构，可参考以下不同风格（切勿照抄）：《缩量到地量，主力在装死》《权重护盘，题材团灭》《十家涨停，九家炸板》《尾盘偷袭，谁在收割》。"""
+
+
+# 每期轮换的开场大标题风格，避免连续几期结构雷同（按日期取模选择）
+TITLE_STYLES = [
+    "数字反差：用当日最扎眼的数字制造冲击（如极致缩量、涨跌家数、炸板率）",
+    "拟人吐槽：把资金/主力/某个板块拟人化，写出它的小心思",
+    "悬念反转：先抛出一个反常现象，暗示后面有反转",
+    "谐音双关：用谐音梗或双关，把当日热点揉进去",
+    "对比冲突：用两个极端对比（如权重护盘、题材团灭）",
+    "口语金句：像一句犀利的朋友圈吐槽，短促有力",
+]
+
+# 被用滥、观众容易审美疲劳的开场大标题套话（只作用于 hook_title）
+HOOK_CLICHE_PATTERNS = [
+    "如何优雅", "是一种怎样的体验", "的正确打开方式", "到底有多",
+    "谁在裸泳", "是怎样炼成的", "高情商", "低情商",
+]
+
+# 兜底替换池：万一 LLM 仍命中套话，按日期轮换一个不重复的常用标题
+SAFE_HOOK_TITLES = [
+    "今天的盘面很有戏",
+    "主力又在演哪出",
+    "这根线，意味深长",
+    "观众朋友们坐稳了",
+    "又是熟悉的味道",
+    "涨跌之间，全是戏",
+]
+
+
+def hook_title_cliche(title):
+    """判断开场大标题是否命中了被用滥的套话。"""
+    t = str(title or "")
+    return any(p in t for p in HOOK_CLICHE_PATTERNS)
+
+
+def title_style_for(run_date):
+    """按运行日期轮换标题风格提示，保证跨期多样化。"""
+    try:
+        day = int(str(run_date)[6:8])
+    except (ValueError, IndexError):
+        day = 0
+    return TITLE_STYLES[day % len(TITLE_STYLES)]
+
+
+def sanitize_hook_title(title, cfg, run_date):
+    """开场大标题若命中套话或为空，替换为按日期轮换的多样化标题。"""
+    t = (title or "").strip()
+    if t and not hook_title_cliche(t):
+        return t
+    fallback = (cfg.get("hook_title") or "").strip()
+    if fallback and not hook_title_cliche(fallback):
+        return fallback
+    try:
+        day = int(str(run_date)[6:8])
+    except (ValueError, IndexError):
+        day = 0
+    safe = SAFE_HOOK_TITLES[day % len(SAFE_HOOK_TITLES)]
+    log(f"开场大标题命中套话或为空，已替换为多样化标题：{safe}")
+    return safe
 
 
 def generate_with_llm(cfg, article):
     run_date = os.environ.get("RUN_DATE") or date8()
+    style = title_style_for(run_date)
     user = (f"日期上下文：{cn_date_from_8(run_date)}\n"
+            f"本期开场大标题（hook_title）请优先采用这种风格：{style}；"
+            f"若与当日盘面不符，则以内容真实为准。\n"
             f"以下是今日A股复盘原文，请据此生成毒舌吐槽口播稿：\n\n{article}")
     last_err = None
     for attempt in range(1, 3):
         try:
             reply = call_llm(cfg, SYSTEM_PROMPT, user, json_mode=True)
             data = extract_json(reply)
-            return normalize(data, cfg, article)
+            result = normalize(data, cfg, article)
+            result["hook_title"] = sanitize_hook_title(result.get("hook_title"), cfg, run_date)
+            return result
         except Exception as e:  # noqa: BLE001
             last_err = e
             log(f"LLM 文稿解析失败（第 {attempt}/2 次）：{type(e).__name__} {e}")
@@ -452,8 +520,8 @@ def fallback_generate(cfg, article):
     # 插入固定开场/金句/结尾
     head = [
         {"id": 1, "text": "家人们，今天这盘面又上演了一出好戏——", "visual": "hook", "tone": "neutral"},
-        {"id": 2, "text": f"《{cfg.get('hook_title','如何优雅地亏钱')}》", "visual": "title",
-         "big": cfg.get("hook_title", "如何优雅地亏钱"), "label": cfg.get("date_label", "今日复盘"), "tone": "warn"},
+        {"id": 2, "text": f"《{cfg.get('hook_title','今天这盘面')}》", "visual": "title",
+         "big": cfg.get("hook_title", "今天这盘面"), "label": cfg.get("date_label", "今日复盘"), "tone": "warn"},
     ]
     tail = [
         {"text": "最后说句正经的：", "visual": "lesson", "tone": "neutral"},
@@ -467,7 +535,7 @@ def fallback_generate(cfg, article):
         it["id"] = i
     return {
         "article_title": cfg.get("article_title") or "今天这盘面输得很有节奏",
-        "hook_title": cfg.get("hook_title") or "如何优雅地亏钱",
+        "hook_title": cfg.get("hook_title") or "今天这盘面",
         "date_label": cfg.get("date_label") or "今日",
         "market_mood": cfg.get("market_mood") or "情绪冰点",
         "ticker": cfg.get("ticker") or "",
