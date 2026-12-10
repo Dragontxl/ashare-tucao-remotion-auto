@@ -75,8 +75,19 @@ jobs:
 
       - name: 安装系统依赖（ffmpeg + 中文字体）
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk fonts-noto-color-emoji
+          set -e
+          # apt 源索引偶发瞬时故障（Unable to locate package ffmpeg），重试规避
+          for i in 1 2 3 4 5; do
+            if sudo apt-get update -qq && \
+               sudo apt-get install -y -qq ffmpeg fonts-noto-cjk fonts-noto-color-emoji; then
+              echo "✅ 系统依赖安装成功（第 ${i} 次尝试）"
+              exit 0
+            fi
+            echo "⚠️ 系统依赖安装失败（第 ${i}/5 次），3 秒后重试..."
+            sleep 3
+          done
+          echo "::error::系统依赖安装失败：重试 5 次后仍未成功（ffmpeg / fonts-noto-cjk）"
+          exit 1
 
       - name: 设置 Python
         uses: actions/setup-python@v5
