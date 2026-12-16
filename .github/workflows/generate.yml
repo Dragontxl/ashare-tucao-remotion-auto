@@ -285,6 +285,34 @@ jobs:
                   client.upload_file(src, bucket, f'{prefix}/{f}')
                   print(f'已上传: {prefix}/{f}')
           print(f'R2 前缀: {prefix}')
+
+          # 清理旧产物：只保留最近两天的运行目录（同一天多次运行全部保留）
+          KEEP_DAYS = 2
+          try:
+              listing = client.list_objects_v2(Bucket=bucket,
+                                               Prefix=f'{prefix_root}/', Delimiter='/')
+              runs = [c['Prefix'].strip('/').split('/')[-1]
+                      for c in listing.get('CommonPrefixes', [])]
+              run_dates = sorted({r[:8] for r in runs}, reverse=True)
+              keep_dates = set(run_dates[:KEEP_DAYS])
+              to_delete = [r for r in runs if r[:8] not in keep_dates]
+              removed = 0
+              for run_dir in to_delete:
+                  key_prefix = f'{prefix_root}/{run_dir}/'
+                  resp = client.list_objects_v2(Bucket=bucket, Prefix=key_prefix)
+                  keys = [{'Key': o['Key']} for o in resp.get('Contents', [])]
+                  while resp.get('IsTruncated'):
+                      resp = client.list_objects_v2(Bucket=bucket, Prefix=key_prefix,
+                                                   ContinuationToken=resp['NextContinuationToken'])
+                      keys += [{'Key': o['Key']} for o in resp.get('Contents', [])]
+                  for i in range(0, len(keys), 1000):
+                      client.delete_objects(Bucket=bucket,
+                                            Delete={'Objects': keys[i:i + 1000], 'Quiet': True})
+                  removed += len(keys)
+                  print(f'已删除旧产物: {key_prefix}')
+              print(f'清理完成：保留最近 {KEEP_DAYS} 天 {sorted(keep_dates)}，删除 {removed} 个对象')
+          except Exception as e:
+              print(f'::warning::清理 R2 旧产物失败（不影响本次上传）：{e}')
           PY
 
       - name: 上传产物（GitHub Artifact）
